@@ -1,3 +1,3 @@
-"""san-gate: one gate for untrusted artifacts and requirement documents."""
+"""san-gate: one gate for untrusted artifacts, documents and outbound data."""
 
-__version__ = "2.0.0"
+__version__ = "3.0.0"

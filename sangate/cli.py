@@ -1,11 +1,12 @@
 """Unified san-gate command line.
 
-Two engines, one entry point:
+Three engines, one entry point:
 
   artifact  -- 1.0 preflight: files, directories, archives, URLs, supply-chain
   document  -- 2.0 layer-aware: hidden text and compliance canaries
+  outbound  -- 3.0: scan local content before it leaves the machine
 
-`audit` runs both engines for a single document.
+`audit` runs the artifact and document engines for a single document.
 """
 
 from __future__ import annotations
@@ -20,13 +21,15 @@ DOC_EXTS = (".pdf", ".docx", ".html", ".htm", ".txt", ".md", ".rst")
 
 def _usage():
     print(
-        "san-gate 2.0 - one gate for artifacts and requirement documents\n"
+        "san-gate 3.0 - one gate for artifacts, documents and outbound data\n"
         "\n"
         "  check <file|dir|url>   artifact scan (1.0 preflight)\n"
         "  scan <file|dir|url>    alias for check\n"
         "  inspect <document>     show visible/hidden/auxiliary layers (2.0)\n"
         "  ingest <document>      classify a document for canaries (2.0)\n"
         "  audit <document>       artifact scan + document scan\n"
+        "  out <file>             outbound scan before a file leaves the machine\n"
+        "  out-on | out-off       arm or disarm the outbound gate only\n"
         "  on | off | status      guard posture\n"
         "  run -- <cmd>           run a command with a scrubbed environment\n"
         "  sanitize <file>        write a copy with invisible characters removed\n"
@@ -64,10 +67,10 @@ def main(argv=None):
         return document_main([command] + rest)
     if command == "audit":
         return _cmd_audit(rest)
-    if command in ("on", "off", "status", "run", "sanitize", "verify"):
+    if command in ("on", "off", "status", "run", "sanitize", "verify", "out", "out-on", "out-off"):
         return guard.main([command] + rest)
     if command in ("version", "--version", "-V"):
-        print("san-gate 2.0.0 (artifact 1.0.0 + document 2.0.0)")
+        print("san-gate 3.0.0 (artifact 1.0.0 + document 2.0.0 + outbound 3.0.0)")
         return 0
     print("san-gate: unknown command '%s'" % command, file=sys.stderr)
     _usage()

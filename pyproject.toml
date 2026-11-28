@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sangate2"
-version = "0.1.0"
-description = "Layer-aware compliance-canary gate for requirement documents"
+version = "3.0.0"
+description = "Layer-aware compliance-canary gate with inbound and outbound scanning"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -20,8 +20,9 @@ sangate = "sangate.cli:main"
 sangate2 = "sangate2.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["sangate*", "sangate1*", "sangate2*"]
+include = ["sangate*", "sangate1*", "sangate2*", "sangate3*"]
 
 [tool.setuptools.package-data]
 sangate1 = ["data/*.json", "tests/fixtures/*", "tests/fixtures/**/*"]
 sangate2 = ["data/*.json"]
+sangate3 = ["data/*.json"]

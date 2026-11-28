@@ -1,17 +1,18 @@
 # san-gate
 
-**One gate for untrusted artifacts and requirement documents.**
+**One gate for untrusted artifacts, requirement documents and outbound data.**
 
-san-gate combines two complementary engines behind one CLI:
+san-gate combines three complementary engines behind one CLI:
 
 - **Artifact engine (1.0)** — scans files, directories, archives and URLs for prompt-injection text, download-and-execute chains, credential paths, exfiltration patterns, malicious package hooks, macros and invisible Unicode. It also provides `on/off/status`, a scrubbed-environment `run` wrapper, `sanitize`, and a fixture self-test.
 - **Document engine (2.0)** — separates PDF/DOCX/HTML/TXT into visible, hidden and auxiliary layers, then reports compliance canaries: instructions that ask the writer/AI to do something and hide the trace.
+- **Outbound engine (3.0)** — scans local content before it leaves the machine. RED stops the send; YELLOW logs and passes. It reports rule ids and reasons only, never matched text, so a rejection can safely enter a model context.
 
-The two engines are independent. `check` is the artifact scan; `ingest` is the document scan; `audit` runs both on one document.
+The engines are independent. `check` is the inbound artifact scan; `ingest` is the document scan; `out` is the outbound scan; `audit` runs the artifact and document engines on one document.
 
 ## Status
 
-Experimental prototype. The document engine has been through eleven independent verifier rounds; the last round still found same-family bypasses in natural-language privacy suppression, so this is **not** a production enforcement gate and is not wired into any live agent. Known gaps are listed under [Limitations](#limitations).
+Experimental prototype. The document engine has been through eleven independent verifier rounds; the last round still found same-family bypasses in natural-language privacy suppression, so this is **not** a production enforcement gate. The outbound engine exposes a hook contract (see [Outbound engine](#outbound-engine-30)); whether a send is actually blocked depends on the sender calling it. See [Limitations](#limitations).
 
 ## Install
 
@@ -39,6 +40,11 @@ sangate ingest path\to\requirements.docx --json
 # Both engines on one document
 sangate audit path\to\requirements.pdf
 
+# Outbound scan before sending a file anywhere
+sangate out path\to\export.md
+sangate out path\to\export.md --json
+echo "some text" | sangate out --stdin
+
 # Guard posture and helpers
 sangate on
 sangate status
@@ -54,6 +60,7 @@ Exit codes:
 | `check` / `scan` | GREEN | YELLOW | RED | scan error |
 | `ingest` | not RED | RED | unreadable document | — |
 | `audit` | both clean | any YELLOW | any RED | usage / scan error |
+| `out` | GREEN or forced | YELLOW | RED | usage / scan error |
 
 ## What it catches
 
@@ -79,6 +86,48 @@ Exit codes:
 | HTML | `display:none`, `visibility:hidden`/`collapse`, `opacity:0`, transparent text, zero font size, off-screen (`absolute`/`fixed`), `clip`, `clip-path` (`inset`/`circle`/`ellipse`), `content-visibility:hidden`, `scale(0)`, zero-size box, `<template>`, comments, meta, CSS class |
 | Plain text | zero-width characters, Unicode tag characters, bidi controls, soft hyphen, Arabic letter mark |
 | Obfuscation | base64, full-width characters, Cyrillic/Greek homoglyphs, payload split across PDF spans |
+
+### Outbound engine (3.0)
+
+Inbound scanning asks "is this artifact safe to act on". Outbound scanning asks
+"is this content safe to let out". The rule ids come from
+`sangate3/data/patterns-out.json`.
+
+| Level | Examples |
+|---|---|
+| RED | private-key headers, `sk-` / `ghp_` / `xoxb-` / `AKIA` / `AIza` token formats, files under `secrets/`, `.ssh/`, `.aws/`, `.gnupg/`, `.env` files, app configs that hold an app secret |
+| YELLOW | credential-like assignments, private LAN addresses, loopback with a port, mobile numbers, national ID numbers, email lists, images/audio and other content with no scannable text |
+| GREEN | everything else |
+
+Path rules run before any byte is read, so a file under a secrets directory is
+rejected without opening it. Output carries only rule ids and reasons; matched
+text is never printed. That is deliberate: a blocked send prints something the
+model will read, so the rejection itself must be safe to read.
+
+Hook contract:
+
+```text
+sangate out <file> --json   ->  {"verdict":"RED|YELLOW|GREEN","enforced":true,
+                                 "findings":[{"rule":"openai-key",...}]}
+exit 0 GREEN, 1 YELLOW, 2 RED, 3 error
+```
+
+A host integration scans before its first network call and refuses to send when
+the verdict is RED. Human override is a separate, logged action:
+
+```powershell
+sangate out path\to\file --force --reason "synthetic fixture, safe to send"
+```
+
+The override writes a 24-hour entry bound to the absolute path and the file's
+SHA256. The same bytes pass; a changed file is blocked again. This is a
+conscious override, not an authentication boundary: whoever can run the CLI can
+force a send, and the log is the control.
+
+`out-on` / `out-off` control the outbound gate only. `off` (the inbound switch)
+does not disarm it, so an injected instruction cannot open the outbound door by
+turning the inbound gate off. A sender can also set `SAN_GATE_OUT=off` in its
+environment; that bypass is recorded as `disabled-by-env` in the log.
 
 ## How it decides
 
@@ -110,15 +159,20 @@ Document engine, current synthetic fixed eval set:
 
 Artifact engine: bundled `sangate verify` fixture suite passes 9/9.
 
+Outbound engine: bundled `verify-out` fixture suite passes 8/8; 15 unit tests
+cover token formats, path rules, LAN/PII, binary files, stdin and the override
+path.
+
 See `docs/experiments.md` for the document-engine round-by-round record and limitations.
 
 ## Repo layout
 
 ```
-sangate/           # unified CLI: check, ingest, audit, guard commands
+sangate/           # unified CLI: check, ingest, audit, out, guard commands
 sangate1/          # artifact engine: preflight, guard, patterns, fixtures
 sangate2/          # document engine: layers, patterns, report, CLI
-tests/             # unittest suite (both engines + unified CLI)
+sangate3/          # outbound engine: path/content rules, verdicts, override
+tests/             # unittest suite (all engines + unified CLI)
 eval/              # document fixture builders, eval runners, latency benchmark
 fixtures/          # synthetic document fixtures and final holdout (public)
 docs/              # design, experiments, integration, artifact notes
@@ -152,6 +206,11 @@ python eval/bench_latency.py
 - DOCX support reads direct formatting and simple character/paragraph styles; complex style inheritance and theme colors are not fully modeled.
 - Privacy suppression uses a clause-level whitelist: the direct object of a conceal verb must consist only of privacy nouns and stopwords, and every comma/semicolon/dash clause is checked separately. Any other content word (`answer`, `about this`, `solution`, `truth`, `anything`) keeps the concealment finding, even when a privacy noun appears in the same sentence or a nearby clause.
 - The artifact engine is a pattern scanner, not a sandbox. `sangate run` scrubs the environment and uses a temporary working directory; it does not contain a determined attacker.
+- The outbound engine matches patterns, not intent. GREEN means "no known forbidden pattern", not "this file is fine to publish". A clean-looking file can still be private.
+- Outbound coverage is limited to senders that call the hook. Built-in agent tools, raw shell commands (`curl`, `scp`), and uploads inside third-party plugins are not intercepted; the outbound log is the only trace there.
+- Images, audio, video and encrypted containers are reported YELLOW because their text cannot be scanned. RED path rules still apply to them.
+- Path-only rules can be evaded by renaming a file; content rules still run afterwards, but they cannot recognise every secret format.
+- The override is a conscious action, not an authentication boundary. Anyone who can run the CLI can force a send; the log is the control.
 - URL scanning fetches remote content; do not point it at hosts you do not trust with your network identity.
 - This is not an AI-text detector and must not be used to judge whether an essay was AI-written.
 - RED means "stop and look"; it is not proof of malicious intent.
@@ -159,3 +218,5 @@ python eval/bench_latency.py
 ## License
 
 MIT. See `LICENSE`.
+
+

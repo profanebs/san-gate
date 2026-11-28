@@ -5,6 +5,9 @@
   san-gate.py off             disable the guard
   san-gate.py status          show current posture and drift
   san-gate.py check <target>  run preflight on a file, dir or URL
+  san-gate.py out <target>    outbound scan before a file leaves the machine
+  san-gate.py out-on          arm the outbound gate (default: on)
+  san-gate.py out-off         disarm the outbound gate only
   san-gate.py run -- <cmd>    run a command with a scrubbed environment
   san-gate.py sanitize <file> write a copy with invisible characters removed
   san-gate.py verify          self-test against the bundled fixtures
@@ -23,7 +26,10 @@ import sys
 import tempfile
 import time
 
-VERSION = "2.0.0"
+from sangate3 import outguard
+
+VERSION = "3.0.0"
+INBOUND_VERSION = "1.0.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.environ.get("SAN_GATE_HOME") or os.path.join(os.path.expanduser("~"), ".san-gate")
 STATE_FILE = os.path.join(HOME, "state.json")
@@ -121,11 +127,12 @@ def count_plaintext_secrets(secrets_dir):
 def cmd_on(args):
     state = {
         "mode": "strict",
+        "out_mode": "on",
         "since": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "version": VERSION,
     }
     save_state(state)
-    print("san-gate: ON (strict)")
+    print("san-gate: ON (strict, inbound + outbound)")
     if "--no-npm" not in args:
         print("  " + set_npm_ignore_scripts("true"))
     print("  rule: any artifact that was not written by the user must pass")
@@ -141,18 +148,21 @@ def cmd_off(args):
     state["mode"] = "off"
     state["since"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     save_state(state)
-    print("san-gate: OFF")
+    print("san-gate: OFF (inbound checks disabled)")
     if "--keep-npm" not in args:
         print("  " + set_npm_ignore_scripts("false"))
-    print("  warning: the guard is inert. Untrusted artifacts will run unscanned.")
+    print("  warning: the inbound guard is inert. Untrusted artifacts will run unscanned.")
+    print("  note: the outbound gate stays armed; use `san-gate out-off` to disable it.")
     return 0
 
 
 def cmd_status(args):
     state = load_state()
     mode = state.get("mode", "unknown")
-    print("san-gate v%s" % VERSION)
+    out_mode = state.get("out_mode", "on")
+    print("san-gate v%s (inbound %s, outbound %s)" % (VERSION, INBOUND_VERSION, outguard.VERSION))
     print("  mode            : %s%s" % (mode, "  (since %s)" % state["since"] if state.get("since") else ""))
+    print("  outbound gate   : %s%s" % (out_mode, "" if out_mode == "on" else "  (hooks will not block)"))
     print("  npm ignore-scripts: %s" % npm_ignore_scripts())
     agents = check_agents_block()
     print("  AGENTS.md block : %s" % ("present in %d file(s)" % len(agents) if agents else "MISSING"))
@@ -169,9 +179,33 @@ def cmd_status(args):
             print("  secrets at rest : %d plaintext file(s) of which %d look critical" % (stats[1], stats[0]))
     else:
         print("  secrets at rest : not configured (set SAN_GATE_SECRETS_DIR)")
-    ok = mode == "strict" and npm_ignore_scripts() == "true" and agents
+    ok = (mode == "strict" and out_mode == "on" and npm_ignore_scripts() == "true" and agents)
     print("  verdict         : %s" % ("armed" if ok else "NOT FULLY ARMED"))
     return 0 if ok else 1
+
+
+def cmd_out(args):
+    if not args:
+        print("usage: san-gate out <file> [--stdin] [--json] [--quiet] [--force --reason TEXT]")
+        return 3
+    return outguard.main(args)
+
+
+def cmd_out_on(args):
+    state = load_state()
+    state["out_mode"] = "on"
+    save_state(state)
+    print("san-gate: outbound gate ON")
+    return 0
+
+
+def cmd_out_off(args):
+    state = load_state()
+    state["out_mode"] = "off"
+    save_state(state)
+    print("san-gate: outbound gate OFF")
+    print("  warning: sending hooks will pass everything. Inbound checks are unaffected.")
+    return 0
 
 
 def cmd_check(args):
@@ -285,6 +319,9 @@ COMMANDS = {
     "status": cmd_status,
     "check": cmd_check,
     "scan": cmd_check,
+    "out": cmd_out,
+    "out-on": cmd_out_on,
+    "out-off": cmd_out_off,
     "run": cmd_run,
     "sanitize": cmd_sanitize,
     "verify": cmd_verify,

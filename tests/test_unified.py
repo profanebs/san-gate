@@ -20,6 +20,7 @@ class UnifiedCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("artifact 1.0.0", out)
         self.assertIn("document 2.0.0", out)
+        self.assertIn("outbound 3.0.0", out)
 
     def test_artifact_check(self):
         code, out = self.run_cli(

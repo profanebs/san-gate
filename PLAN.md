@@ -50,3 +50,11 @@ Build a local, dependency-light gate for requirement documents that:
 - `reports/eval-r2.md` / `reports/eval-r3-holdout.md` / `reports/real-benign.md`.
 - `docs/design.md`, `docs/experiments.md`.
 - demo report for a canary-style requirement document.
+
+## 3.0 addendum (2026-11-28)
+
+Outbound engine added: `sangate out` scans local content before it leaves the
+machine. RED is a hard stop at the sender; `--force --reason` is the only
+override and it is logged. Private LAN addresses are YELLOW. Coverage starts
+with the local file/audio/image/voice/text senders; plugin-internal uploads and
+raw shell are documented gaps. See `docs/outbound.md`.
