@@ -19,6 +19,7 @@ file runs unchanged on any machine and any console codepage.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
@@ -29,7 +30,12 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-VERSION = "1.0.0"
+try:
+    import html_hidden
+except ImportError:  # when imported as a package module
+    from . import html_hidden
+
+VERSION = "1.1.0"
 
 GREEN, YELLOW, RED = "GREEN", "YELLOW", "RED"
 HIGH, MEDIUM, LOW = "HIGH", "MEDIUM", "LOW"
@@ -44,6 +50,8 @@ SNIPPET_MAX = 160
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATTERNS_FILE = os.path.join(HERE, "data", "patterns.json")
+HTML_CONFIG_FILE = os.path.join(HERE, "data", "html-hidden.json")
+HTML_CONFIG = None
 
 CODE_EXT = {
     ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1", ".psm1", ".sh", ".bash",
@@ -282,6 +290,41 @@ def scan_unicode(text, where, findings):
         findings.append(Finding(
             kind, "R_UNICODE", "%s:%d" % (where, first_line[label]),
             "%s x%d (first at line %d)" % (label, count, first_line[label])))
+
+
+def _snippet_text(snippet):
+    """Snippet as prose: strip tags and entities before comparing with regions."""
+    text = re.sub(r"<[^>]+>", " ", str(snippet or ""))
+    try:
+        text = html.unescape(text)
+    except Exception:
+        pass
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def scan_hidden_html(text, where, findings):
+    """Element-level hidden-text scan. HTML only; findings never carry text."""
+    global HTML_CONFIG
+    if HTML_CONFIG is None:
+        HTML_CONFIG = html_hidden.load_config(HTML_CONFIG_FILE)
+    try:
+        regions = html_hidden.hidden_texts(text, HTML_CONFIG)
+        hits = html_hidden.scan_html_hidden(text, where, HTML_CONFIG)
+    except Exception:
+        return
+    if regions:
+        for finding in findings:
+            snippet = _snippet_text(finding.snippet)
+            if not snippet:
+                continue
+            probe = snippet[:60]
+            if probe and any(probe in region for region in regions):
+                finding.snippet = ""
+    counts = {}
+    for hit in hits:
+        _add(findings, counts, Finding(
+            hit["level"], hit["rule"],
+            "%s:%d" % (where, hit.get("line", 0)), hit["detail"]))
 
 
 MAX_PER_RULE = 3
@@ -603,6 +646,8 @@ def scan_file(path, findings, rel=None):
         return
     scan_unicode(text, label, findings)
     scan_text_file(text, label, ext, findings)
+    if ext in (".html", ".htm"):
+        scan_hidden_html(text, label, findings)
     if os.path.basename(path).lower() == "package.json":
         scan_package_json(text, label, findings)
     if os.path.basename(path).lower() == "setup.py":
@@ -676,6 +721,8 @@ def scan_url(url, findings):
         scan_unicode(body, url, findings)
         ext = ".html" if "html" in ctype else ".txt"
         scan_text_file(body, url, ext, findings)
+        if "html" in ctype:
+            scan_hidden_html(text, url, findings)
     elif "pdf" in ctype:
         findings.append(Finding(MEDIUM, "R_URL_BINARY", url,
                                 "remote pdf, download it and scan locally for hidden text"))

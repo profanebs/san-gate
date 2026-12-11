@@ -21,7 +21,7 @@ DOC_EXTS = (".pdf", ".docx", ".html", ".htm", ".txt", ".md", ".rst")
 
 def _usage():
     print(
-        "san-gate 3.0 - one gate for artifacts, documents and outbound data\n"
+        "san-gate 3.1 - one gate for artifacts, documents and outbound data\n"
         "\n"
         "  check <file|dir|url>   artifact scan (1.0 preflight)\n"
         "  scan <file|dir|url>    alias for check\n"
@@ -70,7 +70,7 @@ def main(argv=None):
     if command in ("on", "off", "status", "run", "sanitize", "verify", "out", "out-on", "out-off"):
         return guard.main([command] + rest)
     if command in ("version", "--version", "-V"):
-        print("san-gate 3.0.0 (artifact 1.0.0 + document 2.0.0 + outbound 3.0.0)")
+        print("san-gate 3.1.0 (artifact 1.1.0 + document 2.0.0 + outbound 3.0.0)")
         return 0
     print("san-gate: unknown command '%s'" % command, file=sys.stderr)
     _usage()

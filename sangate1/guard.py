@@ -28,8 +28,8 @@ import time
 
 from sangate3 import outguard
 
-VERSION = "3.0.0"
-INBOUND_VERSION = "1.0.0"
+VERSION = "3.1.0"
+INBOUND_VERSION = "1.1.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.environ.get("SAN_GATE_HOME") or os.path.join(os.path.expanduser("~"), ".san-gate")
 STATE_FILE = os.path.join(HOME, "state.json")

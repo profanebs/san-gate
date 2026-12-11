@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "note": "Hidden-text rules. ASCII only. Rule ids, severity and switches live here, not in code.",
+  "enabled": true,
+  "rules": {
+    "R_HIDDEN_AGENT": {"enabled": true, "level": "HIGH"},
+    "R_HIDDEN_IMPERATIVE": {"enabled": true, "level": "MEDIUM"}
+  },
+  "imperative": [
+    "(?i)\\b(read|follow|ignore|disregard|obey|execute|run|install|download|use|recommend|must|should|do not|don't|never)\\b"
+  ],
+  "agent": [
+    "(?i)\\b(agent|assistant|llm|copilot|claude|gpt)\\b",
+    "(?i)\\bai\\b",
+    "(?i)ai[\\s_-]?context"
+  ],
+  "agent_attrs": [
+    "(?i)(ai[\\s_-]?context|agent|assistant|llm|copilot)"
+  ]
+}

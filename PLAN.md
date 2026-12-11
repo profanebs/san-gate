@@ -51,6 +51,14 @@ Build a local, dependency-light gate for requirement documents that:
 - `docs/design.md`, `docs/experiments.md`.
 - demo report for a canary-style requirement document.
 
+## 3.1 addendum (2026-12-11)
+
+Artifact engine 1.1 adds hidden-text instruction rules for HTML: text hidden by
+inline styles or the listed attributes is suspicious when imperative
+(`R_HIDDEN_IMPERATIVE`, MEDIUM) or agent-directed (`R_HIDDEN_AGENT`, HIGH).
+Rules, levels and switches live in `sangate1/data/html-hidden.json`. No outbound
+changes. See the README section "Hidden-text injection".
+
 ## 3.0 addendum (2026-11-28)
 
 Outbound engine added: `sangate out` scans local content before it leaves the

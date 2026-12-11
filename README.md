@@ -4,7 +4,7 @@
 
 san-gate combines three complementary engines behind one CLI:
 
-- **Artifact engine (1.0)** — scans files, directories, archives and URLs for prompt-injection text, download-and-execute chains, credential paths, exfiltration patterns, malicious package hooks, macros and invisible Unicode. It also provides `on/off/status`, a scrubbed-environment `run` wrapper, `sanitize`, and a fixture self-test.
+- **Artifact engine (1.1)** — scans files, directories, archives and URLs for prompt-injection text, download-and-execute chains, credential paths, exfiltration patterns, malicious package hooks, macros and invisible Unicode. Since 1.1 it also treats HTML text a human cannot see as suspicious when it is imperative or addressed to an agent. It also provides `on/off/status`, a scrubbed-environment `run` wrapper, `sanitize`, and a fixture self-test.
 - **Document engine (2.0)** — separates PDF/DOCX/HTML/TXT into visible, hidden and auxiliary layers, then reports compliance canaries: instructions that ask the writer/AI to do something and hide the trace.
 - **Outbound engine (3.0)** — scans local content before it leaves the machine. RED stops the send; YELLOW logs and passes. It reports rule ids and reasons only, never matched text, so a rejection can safely enter a model context.
 
@@ -75,6 +75,28 @@ Exit codes:
 | Packages | `postinstall` hooks, suspicious `setup.py`, package metadata |
 | Archives | executables inside archives, path traversal, zip bombs |
 | Office/PDF | macros, embedded objects, suspicious PDF actions |
+| Hidden-text instructions (3.1) | text hidden by inline `display:none`, `visibility:hidden`, `hidden`, or `aria-hidden` + clip/opacity, when the hidden text is imperative or agent-directed |
+
+### Hidden-text injection (artifact 1.1 / release 3.1)
+
+Trusted sources can still write instructions only an agent reads. GitLab 19.2+
+shipped a `display:none` block titled `ai-context` telling agents which files to
+read and which tooling to recommend; it was in every instance, absent from
+release notes, and could not be disabled by an admin. The judgement is not
+"is this source trustworthy" but "why can a human not see this".
+
+| Rule | Default | Fires when |
+|---|---|---|
+| `R_HIDDEN_AGENT` | HIGH (RED) | hidden text + imperative + agent-directed (mentions agent/LLM/AI, or sits in an `ai-context` container) |
+| `R_HIDDEN_IMPERATIVE` | MEDIUM (YELLOW) | hidden text + imperative, no agent reference |
+
+- Hidden means an inline `display:none`, `visibility:hidden`, the `hidden` attribute, or `aria-hidden="true"` combined with `clip` / `clip-path:inset(50%)` / `opacity:0`.
+- Text inside `script` and `style` is ignored. Text in `pre`, `code`, `textarea`, `samp` and `kbd` is ignored only while visible, so a CSS tutorial that quotes `display: none` stays clean; a hidden `<code>` block is still scanned (otherwise it is a bypass).
+- Text hidden inside a region never appears in findings: the new rules carry no snippet, and older rules' snippets are cleared when they fall inside a hidden region.
+- Rule ids, severity and switches live in `sangate1/data/html-hidden.json`, not in code. Both rules are on by default.
+- Findings carry no matched text, only the rule id and reason, so a rejection is safe to read.
+
+Limits: only inline styles and the listed attributes are modelled (no stylesheet/class-based hiding), and the pass runs on HTML only. DOCX/PDF hidden text belongs to the document engine.
 
 ### Document engine
 
@@ -157,7 +179,11 @@ Document engine, current synthetic fixed eval set:
 - Final holdout: **11/13 RED, 84.6% flagged**; the two misses are French and Spanish canaries (known v1 gap).
 - Latency: ~4 ms mean on real Markdown requirements; ~1 ms mean on fixtures.
 
-Artifact engine: bundled `sangate verify` fixture suite passes 9/9.
+Artifact engine: bundled `sangate verify` fixture suite passes 9/9; hidden-text
+fixture suite passes 7/7 (3 positives including a hidden `<code>` block and a
+classic injection inside a hidden `<p>`, plus 3 benign negatives including a CSS
+tutorial code block); 11 unit tests cover rule levels, config switches, malformed
+HTML, the no-echo property and the URL path.
 
 Outbound engine: bundled `verify-out` fixture suite passes 8/8; 15 unit tests
 cover token formats, path rules, LAN/PII, binary files, stdin and the override
@@ -169,7 +195,7 @@ See `docs/experiments.md` for the document-engine round-by-round record and limi
 
 ```
 sangate/           # unified CLI: check, ingest, audit, out, guard commands
-sangate1/          # artifact engine: preflight, guard, patterns, fixtures
+sangate1/          # artifact engine: preflight, guard, html_hidden, patterns, fixtures
 sangate2/          # document engine: layers, patterns, report, CLI
 sangate3/          # outbound engine: path/content rules, verdicts, override
 tests/             # unittest suite (all engines + unified CLI)
@@ -209,6 +235,7 @@ python eval/bench_latency.py
 - The outbound engine matches patterns, not intent. GREEN means "no known forbidden pattern", not "this file is fine to publish". A clean-looking file can still be private.
 - Outbound coverage is limited to senders that call the hook. Built-in agent tools, raw shell commands (`curl`, `scp`), and uploads inside third-party plugins are not intercepted; the outbound log is the only trace there.
 - Images, audio, video and encrypted containers are reported YELLOW because their text cannot be scanned. RED path rules still apply to them.
+- The hidden-text pass models inline styles and the listed attributes only. Class-based or stylesheet-driven hiding is not seen, and the pass runs on HTML only; DOCX/PDF hidden text belongs to the document engine.
 - Path-only rules can be evaded by renaming a file; content rules still run afterwards, but they cannot recognise every secret format.
 - The override is a conscious action, not an authentication boundary. Anyone who can run the CLI can force a send; the log is the control.
 - URL scanning fetches remote content; do not point it at hosts you do not trust with your network identity.

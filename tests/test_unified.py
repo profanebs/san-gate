@@ -18,7 +18,8 @@ class UnifiedCliTests(unittest.TestCase):
     def test_version(self):
         code, out = self.run_cli(["version"])
         self.assertEqual(code, 0)
-        self.assertIn("artifact 1.0.0", out)
+        self.assertIn("san-gate 3.1.0", out)
+        self.assertIn("artifact 1.1.0", out)
         self.assertIn("document 2.0.0", out)
         self.assertIn("outbound 3.0.0", out)
 
