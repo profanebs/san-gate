@@ -2,6 +2,7 @@
 
 **Prompt-injection and data-exfiltration guard for AI coding agents — one local CLI that scans untrusted files, hidden text, outbound secrets, and risky shell commands.**
 
+[![tests](https://github.com/profanebs/san-gate/actions/workflows/tests.yml/badge.svg)](https://github.com/profanebs/san-gate/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![No network required](https://img.shields.io/badge/network-none-brightgreen.svg)](#limitations)
