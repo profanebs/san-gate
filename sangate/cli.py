@@ -15,13 +15,14 @@ import sys
 
 from sangate1 import guard, preflight
 from sangate2.cli import main as document_main
+from sangate3 import shellguard
 
 DOC_EXTS = (".pdf", ".docx", ".html", ".htm", ".txt", ".md", ".rst")
 
 
 def _usage():
     print(
-        "san-gate 3.1 - one gate for artifacts, documents and outbound data\n"
+        "san-gate 3.2 - one gate for artifacts, documents, outbound data and shell\n"
         "\n"
         "  check <file|dir|url>   artifact scan (1.0 preflight)\n"
         "  scan <file|dir|url>    alias for check\n"
@@ -29,6 +30,7 @@ def _usage():
         "  ingest <document>      classify a document for canaries (2.0)\n"
         "  audit <document>       artifact scan + document scan\n"
         "  out <file>             outbound scan before a file leaves the machine\n"
+        "  shell <command>        narrow shell gate: allow, ask or deny (1.0)\n"
         "  out-on | out-off       arm or disarm the outbound gate only\n"
         "  on | off | status      guard posture\n"
         "  run -- <cmd>           run a command with a scrubbed environment\n"
@@ -69,8 +71,10 @@ def main(argv=None):
         return _cmd_audit(rest)
     if command in ("on", "off", "status", "run", "sanitize", "verify", "out", "out-on", "out-off"):
         return guard.main([command] + rest)
+    if command == "shell":
+        return shellguard.main(rest)
     if command in ("version", "--version", "-V"):
-        print("san-gate 3.1.0 (artifact 1.1.0 + document 2.0.0 + outbound 3.0.0)")
+        print("san-gate 3.2.0 (artifact 1.1.0 + document 2.0.0 + outbound 3.0.0 + shell 1.0.0)")
         return 0
     print("san-gate: unknown command '%s'" % command, file=sys.stderr)
     _usage()
