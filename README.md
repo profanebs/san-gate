@@ -15,7 +15,7 @@
 
 It combines four complementary engines behind one CLI:
 
-- **Artifact engine (1.1)** — scans files, directories, archives and URLs for prompt-injection text, download-and-execute chains, credential paths, exfiltration patterns, malicious package hooks, macros and invisible Unicode. Since 1.1 it also treats HTML text a human cannot see as suspicious when it is imperative or addressed to an agent. It also provides `on/off/status`, a scrubbed-environment `run` wrapper, `sanitize`, and a fixture self-test.
+- **Artifact engine (1.2)** — checks files, directories, archives and URLs for executables, prompt injection, download-and-execute chains, credential paths, exfiltration patterns, malicious package hooks, macros and invisible Unicode. It also checks hidden HTML instructions and provides `on/off/status`, a scrubbed-environment `run` wrapper, `sanitize` and fixture self-tests.
 - **Document engine (2.0)** — separates PDF/DOCX/HTML/TXT into visible, hidden and auxiliary layers, then reports compliance canaries: instructions that ask the writer/AI to do something and hide the trace.
 - **Outbound engine (3.0)** — scans local content before it leaves the machine. RED stops the send; YELLOW logs and passes. It reports rule ids and reasons only, never matched text, so a rejection can safely enter a model context.
 - **Shell gate (1.0, release 3.2)** — a narrow pre-check for shell commands. Normal network use (`curl`, `npm install`, `pip download`) passes; only when an egress verb and a sensitive marker appear together does it ask, and reading a secrets path is denied outright. This closes the gap where raw shell bypassed the outbound engine.
@@ -63,6 +63,8 @@ sangate status
 sangate run -- node some-script.js
 sangate sanitize path\to\suspicious.txt
 sangate verify
+sangate verify-out
+sangate verify-html
 ```
 
 Exit codes:
@@ -89,6 +91,15 @@ Exit codes:
 | Archives | executables inside archives, path traversal, zip bombs |
 | Office/PDF | macros, embedded objects, suspicious PDF actions |
 | Hidden-text instructions (3.1) | text hidden by inline `display:none`, `visibility:hidden`, `hidden`, or `aria-hidden` + clip/opacity, when the hidden text is imperative or agent-directed |
+
+### Unpacked skills (artifact 1.2 / release 3.3)
+
+Run `sangate check <skill-directory>` before loading a skill. The scanner reads files without running them.
+
+- Loose files use the same extension levels as archive entries. For example, `.exe`, `.dll`, `.node` and `.ps1` are HIGH, while `.js` and `.sh` are MEDIUM. Recognized PE, ELF and Mach-O headers trigger HIGH even without a filename extension. `R_EXEC_FILE` identifies executable content for review. Legitimate tools can also match.
+- Instruction patterns in `SKILL.md` are HIGH even without a nearby action verb. The same pattern in regular Markdown stays MEDIUM unless another rule raises it.
+- Directory scans inventory up to 10,000 paths, including dependency and virtual environment directories. Entry points and high-risk filenames take priority within the 2,000-file content budget. Exceeding either limit or the 5,000-entry archive limit returns RED (`R_LIMIT`). Oversized entry points and scripts also return RED. Links encountered in the tree are flagged and skipped.
+- Archive checks inspect member names and sizes. Scan the unpacked tree as well to inspect file headers and text.
 
 ### Hidden-text injection (artifact 1.1 / release 3.1)
 
@@ -259,6 +270,8 @@ reports/           # generated local reports (gitignored)
 
 ```powershell
 python -m sangate verify
+python -m sangate verify-out
+python -m sangate verify-html
 python -m unittest discover -s tests -v
 
 python eval/build_fixtures.py

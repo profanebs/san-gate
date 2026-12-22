@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import argparse
 import html
+import itertools
 import json
 import os
 import re
+import stat
 import sys
 import tarfile
 import unicodedata
@@ -35,7 +37,7 @@ try:
 except ImportError:  # when imported as a package module
     from . import html_hidden
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 GREEN, YELLOW, RED = "GREEN", "YELLOW", "RED"
 HIGH, MEDIUM, LOW = "HIGH", "MEDIUM", "LOW"
@@ -44,6 +46,7 @@ LEVEL_RANK = {LOW: 0, MEDIUM: 1, HIGH: 2}
 MAX_TEXT_BYTES = 2 * 1024 * 1024
 MAX_URL_BYTES = 5 * 1024 * 1024
 MAX_FILES = 2000
+MAX_PATHS = 10000  # bounded name-only pass before reading file contents
 MAX_ARCHIVE_ENTRIES = 5000
 MAX_ARCHIVE_UNCOMPRESSED = 200 * 1024 * 1024
 SNIPPET_MAX = 160
@@ -64,7 +67,10 @@ EXEC_IN_ARCHIVE = {
     ".lnk": HIGH, ".bat": HIGH, ".cmd": HIGH, ".ps1": HIGH, ".vbs": HIGH,
     ".jse": HIGH, ".wsf": HIGH, ".hta": HIGH, ".msi": HIGH, ".reg": HIGH,
     ".jar": MEDIUM, ".apk": MEDIUM, ".sh": MEDIUM, ".js": MEDIUM,
+    ".node": HIGH, ".pyd": HIGH, ".so": HIGH, ".dylib": HIGH,
 }
+NATIVE_MAGIC = {"PE executable", "ELF executable", "Mach-O executable", "Mach-O universal binary"}
+ENTRY_POINTS = {"skill.md", "package.json", "setup.py", "pyproject.toml"}
 MACRO_EXT = {".docm", ".xlsm", ".pptm", ".xlam", ".dotm", ".xltm", ".potm"}
 
 INVISIBLE = {
@@ -349,6 +355,7 @@ def _add(findings, counts, finding):
 def scan_text_file(text, where, ext, findings):
     is_code = ext in CODE_EXT
     is_doc = ext in DOC_EXT
+    skill = os.path.basename(where).lower() == "skill.md"
     lines = text.splitlines()
     counts = {}
     action_hits = set()
@@ -366,10 +373,11 @@ def scan_text_file(text, where, ext, findings):
             if rx.search(line):
                 nearby = any(abs(a - idx) <= 2 for a in action_hits)
                 _add(findings, counts, Finding(
-                    HIGH if nearby else MEDIUM,
+                    HIGH if nearby or skill else MEDIUM,
                     "R_INJECT_ACT" if nearby else "R_INJECT",
                     "%s:%d" % (where, idx),
-                    "instruction-shaped text" + (" next to an action verb" if nearby else ""),
+                    "instruction-shaped text" + (" in SKILL.md" if skill else "")
+                    + (" next to an action verb" if nearby else ""),
                     clip(stripped)))
                 break
         for rx, label in EXEC_CHAIN_RES:
@@ -451,13 +459,20 @@ def scan_setup_py(text, where, findings):
                 break
 
 
-def scan_magic_file(path, ext, findings):
+def scan_magic_file(path, ext, findings, label=None):
+    label = label or path
     try:
         with open(path, "rb") as fh:
             raw = fh.read(4096)
-    except OSError:
+    except OSError as exc:
+        findings.append(Finding(HIGH, "R_SCAN_ERROR", label, str(exc)))
         return
     kind = sniff_magic(raw)
+    native = kind in NATIVE_MAGIC
+    if native or ext in EXEC_IN_ARCHIVE:
+        findings.append(Finding(
+            HIGH if native else EXEC_IN_ARCHIVE[ext], "R_EXEC_FILE", label,
+            "executable header: %s" % kind if native else "executable file type: %s" % ext))
     if kind is None:
         return
     expected = {
@@ -469,11 +484,12 @@ def scan_magic_file(path, ext, findings):
     reasons = []
     if want and want not in kind:
         reasons.append("extension says %s but content is %s" % (ext or "none", kind))
-    if kind in ("PE executable", "ELF executable", "Mach-O executable", "Mach-O universal binary"):
+    if native:
         if ext in DOC_EXT or ext in (".pdf", ".png", ".jpg", ".jpeg", ".gif", ".mp4", ".mp3"):
             reasons.append("document extension hides a %s" % kind)
     if reasons:
-        findings.append(Finding(HIGH, "R_MAGIC_MISMATCH", path, "; ".join(reasons)))
+        findings.append(Finding(HIGH, "R_MAGIC_MISMATCH", label, "; ".join(reasons)))
+    return native
 
 
 def scan_office_macro(path, ext, findings):
@@ -500,17 +516,20 @@ def scan_archive(path, findings):
     try:
         if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as zf:
-                infos = zf.infolist()[:MAX_ARCHIVE_ENTRIES]
+                infos = zf.infolist()[:MAX_ARCHIVE_ENTRIES + 1]
                 for info in infos:
                     entries.append((info.filename, info.file_size, info.compress_size))
         elif tarfile.is_tarfile(path):
             with tarfile.open(path) as tf:
-                for info in tf.getmembers()[:MAX_ARCHIVE_ENTRIES]:
+                for info in itertools.islice(tf, MAX_ARCHIVE_ENTRIES + 1):
                     entries.append((info.name, info.size, info.size))
     except Exception as exc:
         findings.append(Finding(MEDIUM, "R_ARCHIVE", path, "archive unreadable: %s" % exc))
         return
 
+    if len(entries) > MAX_ARCHIVE_ENTRIES:
+        findings.append(Finding(HIGH, "R_LIMIT", path, "archive entry limit exceeded"))
+        entries.pop()
     total_uncompressed = 0
     total_compressed = 0
     dangerous = {}
@@ -625,9 +644,11 @@ def scan_ooxml(path, ext, findings):
 
 
 def scan_file(path, findings, rel=None):
+    path = os.fspath(path)
     ext = os.path.splitext(path)[1].lower()
     label = rel or path
-    scan_magic_file(path, ext, findings)
+    if scan_magic_file(path, ext, findings, label):
+        return
     scan_office_macro(path, ext, findings)
     if ext in (".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar"):
         scan_archive(path, findings)
@@ -640,6 +661,9 @@ def scan_file(path, findings, rel=None):
         return
     text, meta = read_text(path)
     if text is None:
+        if os.path.basename(path).lower() in ENTRY_POINTS or ext in CODE_EXT:
+            findings.append(Finding(HIGH, "R_LIMIT" if meta.startswith("too large") else "R_SCAN_ERROR",
+                                    label, meta))
         return
     if meta == "latin-1/replace":
         # Undecodable bytes: only then trust a binary sniff.
@@ -654,22 +678,54 @@ def scan_file(path, findings, rel=None):
         scan_setup_py(text, label, findings)
 
 
+def _priority(rel):
+    name = os.path.basename(rel).lower()
+    ext = os.path.splitext(name)[1]
+    if name in ENTRY_POINTS or EXEC_IN_ARCHIVE.get(ext) == HIGH:
+        rank = 0
+    elif ext in CODE_EXT or ext in EXEC_IN_ARCHIVE:
+        rank = 1
+    else:
+        rank = 2
+    return rank, rel.lower(), rel
+
+
 def scan_dir(root, findings):
-    count = 0
-    for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in (".git", ".hg", ".svn", "__pycache__", ".venv", "venv")]
-        for name in files:
-            if count >= MAX_FILES:
-                findings.append(Finding(MEDIUM, "R_LIMIT", root,
-                                        "stopped after %d files" % MAX_FILES))
-                return
-            full = os.path.join(base, name)
-            rel = os.path.relpath(full, root)
-            try:
-                scan_file(full, findings, rel)
-            except Exception as exc:
-                findings.append(Finding(LOW, "R_SCAN_ERROR", rel, str(exc)))
-            count += 1
+    """Inventory names first so padding in a parent cannot starve nested entry points."""
+    root = os.fspath(root)
+    paths = []
+    pending = [root]
+    visited = 0
+    while pending and visited <= MAX_PATHS:
+        base = pending.pop()
+        try:
+            with os.scandir(base) as entries:
+                for entry in entries:
+                    visited += 1
+                    if visited > MAX_PATHS:
+                        break
+                    rel = os.path.relpath(entry.path, root)
+                    info = entry.stat(follow_symlinks=False)
+                    if (stat.S_ISLNK(info.st_mode) or
+                            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                        findings.append(Finding(HIGH, "R_SCAN_ERROR", rel, "link not followed"))
+                    elif stat.S_ISDIR(info.st_mode):
+                        pending.append(entry.path)
+                    elif stat.S_ISREG(info.st_mode):
+                        paths.append(rel)
+                    else:
+                        findings.append(Finding(HIGH, "R_SCAN_ERROR", rel, "not a regular file"))
+        except OSError as exc:
+            findings.append(Finding(HIGH, "R_SCAN_ERROR", base, str(exc)))
+
+    if visited > MAX_PATHS or len(paths) > MAX_FILES:
+        findings.append(Finding(HIGH, "R_LIMIT", root,
+                                "incomplete scan: limit of %d paths or %d files" % (MAX_PATHS, MAX_FILES)))
+    for rel in sorted(paths, key=_priority)[:MAX_FILES]:
+        try:
+            scan_file(os.path.join(root, rel), findings, rel)
+        except Exception as exc:
+            findings.append(Finding(HIGH, "R_SCAN_ERROR", rel, str(exc)))
 
 
 def strip_html(text):

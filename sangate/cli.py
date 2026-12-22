@@ -2,7 +2,7 @@
 
 Three engines, one entry point:
 
-  artifact  -- 1.0 preflight: files, directories, archives, URLs, supply-chain
+  artifact  -- preflight: files, directories, archives, URLs, supply-chain
   document  -- 2.0 layer-aware: hidden text and compliance canaries
   outbound  -- 3.0: scan local content before it leaves the machine
 
@@ -13,18 +13,19 @@ from __future__ import annotations
 
 import sys
 
+from sangate import __version__
 from sangate1 import guard, preflight
 from sangate2.cli import main as document_main
-from sangate3 import shellguard
+from sangate3 import outguard, shellguard
 
 DOC_EXTS = (".pdf", ".docx", ".html", ".htm", ".txt", ".md", ".rst")
 
 
 def _usage():
     print(
-        "san-gate 3.2 - one gate for artifacts, documents, outbound data and shell\n"
+        f"san-gate {__version__} - one gate for artifacts, documents, outbound data and shell\n"
         "\n"
-        "  check <file|dir|url>   artifact scan (1.0 preflight)\n"
+        "  check <file|dir|url>   artifact scan (preflight)\n"
         "  scan <file|dir|url>    alias for check\n"
         "  inspect <document>     show visible/hidden/auxiliary layers (2.0)\n"
         "  ingest <document>      classify a document for canaries (2.0)\n"
@@ -36,6 +37,8 @@ def _usage():
         "  run -- <cmd>           run a command with a scrubbed environment\n"
         "  sanitize <file>        write a copy with invisible characters removed\n"
         "  verify                 self-test against bundled artifact fixtures\n"
+        "  verify-out             self-test outbound rules\n"
+        "  verify-html            self-test hidden HTML rules and snippet redaction\n"
         "  version                print versions\n"
     )
 
@@ -71,10 +74,14 @@ def main(argv=None):
         return _cmd_audit(rest)
     if command in ("on", "off", "status", "run", "sanitize", "verify", "out", "out-on", "out-off"):
         return guard.main([command] + rest)
+    if command in ("verify-out", "verify-html"):
+        from sangate.selftest import verify
+        return verify(command)
     if command == "shell":
         return shellguard.main(rest)
     if command in ("version", "--version", "-V"):
-        print("san-gate 3.2.0 (artifact 1.1.0 + document 2.0.0 + outbound 3.0.0 + shell 1.0.0)")
+        print(f"san-gate {__version__} (artifact {preflight.VERSION} + document 2.0.0"
+              f" + outbound {outguard.VERSION} + shell {shellguard.VERSION})")
         return 0
     print("san-gate: unknown command '%s'" % command, file=sys.stderr)
     _usage()

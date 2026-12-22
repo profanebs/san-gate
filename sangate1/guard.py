@@ -26,10 +26,10 @@ import sys
 import tempfile
 import time
 
+from sangate import __version__ as VERSION
+from sangate1 import __version__ as INBOUND_VERSION
 from sangate3 import outguard
 
-VERSION = "3.1.0"
-INBOUND_VERSION = "1.1.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.environ.get("SAN_GATE_HOME") or os.path.join(os.path.expanduser("~"), ".san-gate")
 STATE_FILE = os.path.join(HOME, "state.json")
