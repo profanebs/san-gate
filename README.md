@@ -15,7 +15,7 @@
 
 It combines four complementary engines behind one CLI:
 
-- **Artifact engine (1.2)** — checks files, directories, archives and URLs for executables, prompt injection, download-and-execute chains, credential paths, exfiltration patterns, malicious package hooks, macros and invisible Unicode. It also checks hidden HTML instructions and provides `on/off/status`, a scrubbed-environment `run` wrapper, `sanitize` and fixture self-tests.
+- **Artifact engine (1.3)** — checks files, directories, archives and URLs for executables, prompt injection, download-and-execute chains, credential paths, exfiltration patterns, malicious package hooks, macros and invisible Unicode. It also checks hidden HTML instructions and provides `on/off/status`, a scrubbed-environment `run` wrapper, `sanitize` and fixture self-tests.
 - **Document engine (2.0)** — separates PDF/DOCX/HTML/TXT into visible, hidden and auxiliary layers, then reports compliance canaries: instructions that ask the writer/AI to do something and hide the trace.
 - **Outbound engine (3.0)** — scans local content before it leaves the machine. RED stops the send; YELLOW logs and passes. It reports rule ids and reasons only, never matched text, so a rejection can safely enter a model context.
 - **Shell gate (1.0, release 3.2)** — a narrow pre-check for shell commands. Normal network use (`curl`, `npm install`, `pip download`) passes; only when an egress verb and a sensitive marker appear together does it ask, and reading a secrets path is denied outright. This closes the gap where raw shell bypassed the outbound engine.
@@ -92,14 +92,32 @@ Exit codes:
 | Office/PDF | macros, embedded objects, suspicious PDF actions |
 | Hidden-text instructions (3.1) | text hidden by inline `display:none`, `visibility:hidden`, `hidden`, or `aria-hidden` + clip/opacity, when the hidden text is imperative or agent-directed |
 
-### Unpacked skills (artifact 1.2 / release 3.3)
+### Artifact triage (artifact 1.3 / release 3.4)
 
-Run `sangate check <skill-directory>` before loading a skill. The scanner reads files without running them.
+Run `sangate check <target> --json` and use `action` and `next_step` for decisions. Exit codes, `verdict` and `--quiet` retain their existing contract. RED stops execution. It covers both confirmed policy violations and unresolved checks. The text report groups repeated executable and read errors. JSON retains every finding.
 
-- Loose files use the same extension levels as archive entries. For example, `.exe`, `.dll`, `.node` and `.ps1` are HIGH, while `.js` and `.sh` are MEDIUM. Recognized PE, ELF and Mach-O headers trigger HIGH even without a filename extension. `R_EXEC_FILE` identifies executable content for review. Legitimate tools can also match.
-- Instruction patterns in `SKILL.md` are HIGH even without a nearby action verb. The same pattern in regular Markdown stays MEDIUM unless another rule raises it.
-- Directory scans inventory up to 10,000 paths, including dependency and virtual environment directories. Entry points and high-risk filenames take priority within the 2,000-file content budget. Exceeding either limit or the 5,000-entry archive limit returns RED (`R_LIMIT`). Oversized entry points and scripts also return RED. Links encountered in the tree are flagged and skipped.
-- Archive checks inspect member names and sizes. Scan the unpacked tree as well to inspect file headers and text.
+| Action | Verdict | Agent response |
+|---|---|---|
+| PASS | GREEN | Proceed within the requested scope. Assess the command separately. |
+| REVIEW | YELLOW | Check evidence and intended use, then record the reason for proceeding. |
+| INVESTIGATE | RED | Hold. Verify origin, purpose and release checksums. Inspect bundled files and startup hooks. |
+| INCOMPLETE | RED | Hold. Resolve gaps or account for every part through bounded rescans. |
+| BLOCK | RED | Stop. Explain the strongest evidence, likely impact and a safer option. |
+
+Prefer resolving routine checks locally. Escalate decisions with a recommendation, grouping repeated findings. A stronger independent finding overrides an executable review.
+
+**Standalone Windows programs.** Only a direct .exe in the actual Windows system directory with a valid Microsoft Windows OS signature can automatically clear the executable flag. Windows uses [Get-AuthenticodeSignature](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-authenticodesignature). Certificate validation follows host policy. Copies elsewhere, third-party signatures and bundled programs receive no such clearance. A shell command using a trusted program still needs its own review. `--no-allow` shows the raw verdict.
+
+**Release checks.** Obtain the expected SHA-256 independently from an authenticated publisher record. Never use a value computed from the download itself or instructions inside the artifact. The caller verifies provenance. The CLI compares bytes and does not fetch or authenticate the supplied URL.
+
+```text
+sangate check tool.exe --source https://example.org/releases/v1 --purpose format --sha256 <publisher-digest> --remember
+sangate check tool.exe --source https://example.org/releases/v1 --purpose format
+```
+
+A matching digest allows REVIEW for a standalone executable. A mismatch blocks. Optional `--remember` saves a receipt in the trusted user profile at `~/.san-gate/reviews-v1`, keyed by absolute path, exact HTTPS source and purpose. Reuse checks the file hash again and expires after seven days. No directory or archive inherits that decision. Protect the user profile and supply options from trusted context only. An unresolved Windows signature check holds execution. File hashing is bounded at 512 MiB.
+
+**Unpacked skills.** Scan the complete extracted directory before loading. Archive checks inspect member names and sizes. Executable filenames and recognized PE, ELF and Mach-O headers trigger review. Disguised executables and instruction patterns in `SKILL.md` trigger BLOCK. The CLI prioritizes entry points and high-risk filenames, extending the initial 2,000-file budget once to 4,000 files. The 10,000-path inventory and 5,000-entry archive caps remain hard limits. Unreadable headers get one retry. Remaining gaps such as limits and skipped links prevent execution.
 
 ### Hidden-text injection (artifact 1.1 / release 3.1)
 

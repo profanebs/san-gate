@@ -25,7 +25,7 @@ def _usage():
     print(
         f"san-gate {__version__} - one gate for artifacts, documents, outbound data and shell\n"
         "\n"
-        "  check <file|dir|url>   artifact scan (preflight)\n"
+        "  check <file|dir|url>   artifact triage (check -h for release verification)\n"
         "  scan <file|dir|url>    alias for check\n"
         "  inspect <document>     show visible/hidden/auxiliary layers (2.0)\n"
         "  ingest <document>      classify a document for canaries (2.0)\n"

@@ -32,12 +32,13 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-try:
+if __package__:
+    from . import executable_review, html_hidden
+else:
+    import executable_review
     import html_hidden
-except ImportError:  # when imported as a package module
-    from . import html_hidden
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 GREEN, YELLOW, RED = "GREEN", "YELLOW", "RED"
 HIGH, MEDIUM, LOW = "HIGH", "MEDIUM", "LOW"
@@ -461,18 +462,25 @@ def scan_setup_py(text, where, findings):
 
 def scan_magic_file(path, ext, findings, label=None):
     label = label or path
-    try:
-        with open(path, "rb") as fh:
-            raw = fh.read(4096)
-    except OSError as exc:
-        findings.append(Finding(HIGH, "R_SCAN_ERROR", label, str(exc)))
-        return
+    for attempt in range(2):
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read(4096)
+            break
+        except OSError as exc:
+            if attempt:
+                findings.append(Finding(HIGH, "R_SCAN_ERROR", label, str(exc)))
+                return True  # do not parse a file whose header could not be read
     kind = sniff_magic(raw)
     native = kind in NATIVE_MAGIC
     if native or ext in EXEC_IN_ARCHIVE:
         findings.append(Finding(
             HIGH if native else EXEC_IN_ARCHIVE[ext], "R_EXEC_FILE", label,
             "executable header: %s" % kind if native else "executable file type: %s" % ext))
+    if re.search(r"\.(pdf|docx?|xlsx?|pptx?|jpe?g|png|txt|md)\.(exe|scr|bat|cmd|ps1|vbs|js)$", path, re.I):
+        findings.append(Finding(HIGH, "R_MAGIC_MISMATCH", label, "double extension masks executable"))
+    if ext == ".exe" and kind != "PE executable":
+        findings.append(Finding(HIGH, "R_MAGIC_MISMATCH", label, "expected Windows executable header"))
     if kind is None:
         return
     expected = {
@@ -523,8 +531,11 @@ def scan_archive(path, findings):
             with tarfile.open(path) as tf:
                 for info in itertools.islice(tf, MAX_ARCHIVE_ENTRIES + 1):
                     entries.append((info.name, info.size, info.size))
+        else:
+            findings.append(Finding(HIGH, "R_SCAN_ERROR", path, "unsupported or unreadable archive"))
+            return
     except Exception as exc:
-        findings.append(Finding(MEDIUM, "R_ARCHIVE", path, "archive unreadable: %s" % exc))
+        findings.append(Finding(HIGH, "R_SCAN_ERROR", path, "archive unreadable: %s" % exc))
         return
 
     if len(entries) > MAX_ARCHIVE_ENTRIES:
@@ -572,17 +583,19 @@ def scan_pdf(path, findings):
         except ImportError:
             import fitz
     except Exception:
+        findings.append(Finding(HIGH, "R_SCAN_ERROR", path, "PDF reader unavailable"))
         return
     try:
         with open(path, "rb") as fh:
             if sniff_magic(fh.read(8)) not in (None, "PDF document"):
                 return
-    except OSError:
+    except OSError as exc:
+        findings.append(Finding(HIGH, "R_SCAN_ERROR", path, str(exc)))
         return
     try:
         doc = fitz.open(path)
     except Exception as exc:
-        findings.append(Finding(MEDIUM, "R_PDF", path, "pdf unreadable: %s" % exc))
+        findings.append(Finding(HIGH, "R_SCAN_ERROR", path, "pdf unreadable: %s" % exc))
         return
     suspicious_spans = 0
     sample = ""
@@ -591,6 +604,7 @@ def scan_pdf(path, findings):
             try:
                 blocks = page.get_text("dict")["blocks"]
             except Exception:
+                findings.append(Finding(HIGH, "R_SCAN_ERROR", path, "unreadable PDF page %d" % page_no))
                 continue
             for block in blocks:
                 for line in block.get("lines", []):
@@ -627,14 +641,18 @@ def scan_ooxml(path, ext, findings):
             else:
                 targets = [n for n in names if n in ("word/document.xml",)]
             chunks = []
+            if len(targets) > 80:
+                findings.append(Finding(HIGH, "R_LIMIT", path, "Office part limit exceeded"))
             for name in targets[:80]:
                 try:
                     xml = zf.read(name).decode("utf-8", "replace")
                 except Exception:
+                    findings.append(Finding(HIGH, "R_SCAN_ERROR", path, "unreadable Office part"))
                     continue
                 xml = re.sub(r"(?i)</w:p>|</a:p>|<w:br\s*/>", "\n", xml)
                 chunks.append(re.sub(r"(?s)<[^>]+>", " ", xml))
     except Exception:
+        findings.append(Finding(HIGH, "R_SCAN_ERROR", path, "unreadable Office container"))
         return
     body = "\n".join(chunks).strip()
     if not body:
@@ -690,7 +708,7 @@ def _priority(rel):
     return rank, rel.lower(), rel
 
 
-def scan_dir(root, findings):
+def scan_dir(root, findings, supplement=False):
     """Inventory names first so padding in a parent cannot starve nested entry points."""
     root = os.fspath(root)
     paths = []
@@ -718,10 +736,15 @@ def scan_dir(root, findings):
         except OSError as exc:
             findings.append(Finding(HIGH, "R_SCAN_ERROR", base, str(exc)))
 
-    if visited > MAX_PATHS or len(paths) > MAX_FILES:
+    limit = MAX_FILES
+    if supplement and len(paths) > MAX_FILES and visited <= MAX_PATHS:
+        limit = MAX_FILES * 2
+        findings.append(Finding(LOW, "R_RESCAN", root,
+                                "extended content scan by %d files" % (min(limit, len(paths)) - MAX_FILES)))
+    if visited > MAX_PATHS or len(paths) > limit:
         findings.append(Finding(HIGH, "R_LIMIT", root,
-                                "incomplete scan: limit of %d paths or %d files" % (MAX_PATHS, MAX_FILES)))
-    for rel in sorted(paths, key=_priority)[:MAX_FILES]:
+                                "incomplete scan: limit of %d paths or %d files" % (MAX_PATHS, limit)))
+    for rel in sorted(paths, key=_priority)[:limit]:
         try:
             scan_file(os.path.join(root, rel), findings, rel)
         except Exception as exc:
@@ -756,9 +779,12 @@ def scan_url(url, findings):
         with urllib.request.urlopen(req, timeout=20) as resp:
             final = resp.geturl()
             ctype = resp.headers.get("Content-Type", "")
-            raw = resp.read(MAX_URL_BYTES)
+            raw = resp.read(MAX_URL_BYTES + 1)
+            if len(raw) > MAX_URL_BYTES:
+                findings.append(Finding(HIGH, "R_LIMIT", url, "response exceeds scan budget"))
+                raw = raw[:MAX_URL_BYTES]
     except Exception as exc:
-        findings.append(Finding(MEDIUM, "R_URL_FETCH", url, "fetch failed: %s" % exc))
+        findings.append(Finding(HIGH, "R_URL_FETCH", url, "fetch failed: %s" % exc))
         return
 
     final_host = urllib.parse.urlparse(final).hostname or ""
@@ -798,26 +824,82 @@ def verdict_of(findings):
     return GREEN
 
 
+def review_standalone(args, findings):
+    if not args.target.lower().endswith(".exe") or not os.path.isfile(args.target):
+        return
+    if len(findings) != 1 or findings[0].rule != "R_EXEC_FILE":
+        return
+    hit = findings[0]
+    try:
+        outcome, note = executable_review.assess(args)
+    except (OSError, ValueError, RuntimeError) as exc:
+        findings.append(Finding(HIGH, "R_SCAN_ERROR", args.target, "verification incomplete: %s" % exc))
+        return
+    if outcome == "block":
+        findings.append(Finding(HIGH, "R_INTEGRITY", args.target, note))
+    else:
+        hit.detail += "; " + note
+        if outcome in ("system", "release"):
+            hit.level = LOW if outcome == "system" else MEDIUM
+
+
+ACTIONS = {
+    "PASS": "Continue within the requested scope. This does not authorize a command.",
+    "REVIEW": "Check the intended use and evidence. Record the reason before proceeding.",
+    "INVESTIGATE": "Hold execution. Verify origin, expected use and independent release hash. "
+                   "For packages, inspect the unpacked tree and startup hooks.",
+    "INCOMPLETE": "Hold execution. Resolve unreadable items or split the scan and account for every part.",
+    "BLOCK": "Stop. Explain the concrete risk and recommend a safer alternative.",
+}
+
+
+def triage(findings):
+    high = {f.rule for f in findings if f.level == HIGH}
+    gaps = {"R_LIMIT", "R_SCAN_ERROR", "R_URL_FETCH"}
+    if high - gaps - {"R_EXEC_FILE", "R_ARCHIVE_EXEC"}:
+        return "BLOCK"
+    if high & gaps:
+        return "INCOMPLETE"
+    if high:
+        return "INVESTIGATE"
+    if any(f.level == MEDIUM for f in findings):
+        return "REVIEW"
+    return "PASS"
+
+
 def report(target, findings, as_json, quiet):
     findings.sort(key=lambda f: (-LEVEL_RANK[f.level], f.rule, f.where))
     verdict = verdict_of(findings)
+    action = triage(findings)
     if as_json:
         print(json.dumps({
             "tool": "san-gate-preflight",
             "version": VERSION,
             "target": target,
             "verdict": verdict,
+            "action": action,
+            "next_step": ACTIONS[action],
             "findings": [f.as_dict() for f in findings],
         }, ensure_ascii=True, indent=2))
         return verdict
     if not quiet:
         print("san-gate preflight v%s" % VERSION)
         print("target : %s" % target)
+        print("action : %s - %s" % (action, ACTIONS[action]))
         print("verdict: %s" % verdict)
         print("")
         if not findings:
             print("  no findings")
+        shown = set()
         for f in findings:
+            key = (f.rule, f.level)
+            if f.rule in ("R_EXEC_FILE", "R_ARCHIVE_EXEC", "R_SCAN_ERROR"):
+                if key in shown:
+                    continue
+                shown.add(key)
+                count = sum((x.rule, x.level) == key for x in findings)
+                if count > 1:
+                    print("  %d findings grouped, first shown (use --json for all)" % count)
             print("[%-4s] %-18s %s" % (LEVEL_LABEL[f.level], f.rule, f.where))
             print("       %s" % f.detail)
             if f.snippet:
@@ -834,15 +916,24 @@ def main(argv=None):
     parser.add_argument("target", help="file, directory or URL to scan")
     parser.add_argument("--json", action="store_true", help="machine readable output")
     parser.add_argument("--quiet", action="store_true", help="print the verdict only")
+    parser.add_argument("--no-allow", action="store_true", help="raw scan without trust decisions")
+    executable_review.add_options(parser)
     args = parser.parse_args(argv)
+    executable_review.validate(args, parser)
+    if args.no_allow and args.source:
+        parser.error("--no-allow is incompatible with release evidence")
 
     target = args.target
     findings = []
     try:
         if re.match(r"(?i)^https?://", target):
             scan_url(target, findings)
+        elif os.path.lexists(target) and (
+                os.path.islink(target) or
+                getattr(os.lstat(target), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            findings.append(Finding(HIGH, "R_SCAN_ERROR", target, "target link not followed"))
         elif os.path.isdir(target):
-            scan_dir(target, findings)
+            scan_dir(target, findings, supplement=True)
         elif os.path.isfile(target):
             scan_file(target, findings)
         else:
@@ -852,6 +943,8 @@ def main(argv=None):
         sys.stderr.write("san-gate: scan failed: %s\n" % exc)
         return 3
 
+    if not args.no_allow:
+        review_standalone(args, findings)
     verdict = report(target, findings, args.json, args.quiet)
     return {GREEN: 0, YELLOW: 1, RED: 2}[verdict]
 

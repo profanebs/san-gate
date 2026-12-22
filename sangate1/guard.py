@@ -137,7 +137,7 @@ def cmd_on(args):
         print("  " + set_npm_ignore_scripts("true"))
     print("  rule: any artifact that was not written by the user must pass")
     print("        `san-gate.py check` before it is executed or installed.")
-    print("  RED     -> stop, report to the user, do not proceed")
+    print("  RED     -> stop, follow the triage action before escalating")
     print("  YELLOW  -> proceed only after the finding is explained in the report")
     print("  GREEN   -> proceed")
     return 0
